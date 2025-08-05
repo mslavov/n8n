@@ -1,0 +1,6 @@
+[submodule "awesome-n8n-templates"]
+	path = awesome-n8n-templates
+	url = https://github.com/enescingoz/awesome-n8n-templates
+[submodule "n8n-workflows"]
+	path = n8n-workflows
+	url = https://github.com/Zie619/n8n-workflows

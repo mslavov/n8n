@@ -1,0 +1,434 @@
+{
+  "name": "Slack LinkedIn Auto-Connect",
+  "nodes": [
+    {
+      "id": "webhook-slack-trigger",
+      "name": "Slack Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [250, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-linkedin-connect",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "verify-slack-request",
+      "name": "Verify Slack Request",
+      "type": "n8n-nodes-base.if",
+      "position": [450, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.type }}",
+              "value2": "event_callback"
+            }
+          ]
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "extract-message-text",
+      "name": "Extract Message Text",
+      "type": "n8n-nodes-base.set",
+      "position": [650, 300],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "message_text",
+              "name": "message_text",
+              "type": "string",
+              "value": "={{ $json.event.text }}"
+            },
+            {
+              "id": "user_id",
+              "name": "user_id",
+              "type": "string",
+              "value": "={{ $json.event.user }}"
+            },
+            {
+              "id": "channel_id",
+              "name": "channel_id",
+              "type": "string",
+              "value": "={{ $json.event.channel }}"
+            },
+            {
+              "id": "timestamp",
+              "name": "timestamp",
+              "type": "string",
+              "value": "={{ $json.event.ts }}"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "typeVersion": 3.4
+    },
+    {
+      "id": "check-linkedin-url",
+      "name": "Check for LinkedIn URL",
+      "type": "n8n-nodes-base.if",
+      "position": [850, 300],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.message_text }}",
+              "operation": "regex",
+              "value2": "(https?://)?(www\\.)?linkedin\\.com/in/[a-zA-Z0-9-]+"
+            }
+          ]
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "extract-linkedin-profile",
+      "name": "Extract LinkedIn Profile",
+      "type": "n8n-nodes-base.code",
+      "position": [1050, 300],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Extract LinkedIn URL from message\nconst message = $input.item.json.message_text;\nconst urlRegex = /(https?:\\/\\/)?(www\\.)?linkedin\\.com\\/in\\/([a-zA-Z0-9-]+)/g;\nconst match = urlRegex.exec(message);\n\nif (match) {\n  const profileId = match[3];\n  const fullUrl = match[0].startsWith('http') ? match[0] : `https://${match[0]}`;\n  \n  // Extract name from URL (basic approach)\n  const nameParts = profileId.split('-');\n  const firstName = nameParts[0] ? nameParts[0].charAt(0).toUpperCase() + nameParts[0].slice(1) : '';\n  \n  return [{\n    linkedin_url: fullUrl,\n    profile_id: profileId,\n    extracted_name: firstName,\n    original_message: message,\n    user_id: $input.item.json.user_id,\n    channel_id: $input.item.json.channel_id\n  }];\n} else {\n  throw new Error('No LinkedIn URL found in message');\n}"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "analyze-connection-intent",
+      "name": "Analyze Connection Intent",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [1250, 300],
+      "parameters": {
+        "modelId": "gpt-4",
+        "prompt": {
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are analyzing Slack messages to determine if someone is expressing interest in connecting on LinkedIn. Look for phrases like 'let's connect', 'happy to connect', 'feel free to connect', 'would love to connect', 'connect with me', 'add me on LinkedIn', etc. Return a JSON response with:\n- open_to_connect: true/false\n- confidence: high/medium/low\n- reason: brief explanation"
+            },
+            {
+              "role": "user", 
+              "content": "Message: {{ $json.original_message }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3,
+          "responseFormat": {
+            "type": "json_object"
+          }
+        }
+      },
+      "typeVersion": 1.3
+    },
+    {
+      "id": "parse-ai-response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "position": [1450, 300],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Parse the AI response\nconst aiResponse = JSON.parse($input.item.json.message.content);\nconst previousData = $input.item.json;\n\nreturn [{\n  ...previousData,\n  open_to_connect: aiResponse.open_to_connect,\n  confidence: aiResponse.confidence,\n  analysis_reason: aiResponse.reason\n}];"
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "check-if-open-to-connect",
+      "name": "Check If Open to Connect",
+      "type": "n8n-nodes-base.if",
+      "position": [1650, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.open_to_connect }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "typeVersion": 2
+    },
+    {
+      "id": "prepare-connection-request",
+      "name": "Prepare Connection Request",
+      "type": "n8n-nodes-base.set",
+      "position": [1850, 300],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "connection_message",
+              "name": "connection_message",
+              "type": "string",
+              "value": "Hey {{ $json.extracted_name }}, I'm Milko from Lenny's Slack. It would be great to connect here as well."
+            },
+            {
+              "id": "linkedin_profile_url",
+              "name": "linkedin_profile_url",
+              "type": "string", 
+              "value": "={{ $json.linkedin_url }}"
+            },
+            {
+              "id": "slack_user_id",
+              "name": "slack_user_id",
+              "type": "string",
+              "value": "={{ $json.user_id }}"
+            },
+            {
+              "id": "slack_channel_id",
+              "name": "slack_channel_id",
+              "type": "string",
+              "value": "={{ $json.channel_id }}"
+            },
+            {
+              "id": "action",
+              "name": "action",
+              "type": "string",
+              "value": "send_connection_request"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "typeVersion": 3.4
+    },
+    {
+      "id": "log-to-sheet",
+      "name": "Log to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "position": [2050, 300],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "mode": "list",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "mode": "list", 
+          "value": "LinkedIn Connections"
+        },
+        "dataMode": "autoMapInputData",
+        "options": {
+          "useAppend": true
+        }
+      },
+      "typeVersion": 4.5
+    },
+    {
+      "id": "notify-slack",
+      "name": "Notify Slack",
+      "type": "n8n-nodes-base.slack",
+      "position": [2250, 300],
+      "parameters": {
+        "operation": "postEphemeral",
+        "channel": {
+          "mode": "id",
+          "value": "={{ $json.slack_channel_id }}"
+        },
+        "user": {
+          "mode": "id", 
+          "value": "={{ $json.slack_user_id }}"
+        },
+        "text": "✅ LinkedIn connection request prepared for {{ $json.extracted_name }}!\n\nProfile: {{ $json.linkedin_profile_url }}\nMessage: \"{{ $json.connection_message }}\"\n\n_Note: Please send the connection request manually as LinkedIn API requires special permissions._",
+        "options": {}
+      },
+      "typeVersion": 2.2
+    },
+    {
+      "id": "respond-to-webhook",
+      "name": "Respond to Webhook", 
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [2450, 300],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "OK",
+        "options": {}
+      },
+      "typeVersion": 1.1
+    },
+    {
+      "id": "handle-url-challenge",
+      "name": "Handle URL Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [450, 500],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"challenge\": $json.challenge } }}",
+        "options": {}
+      },
+      "typeVersion": 1.1
+    },
+    {
+      "id": "sticky-note-instructions",
+      "name": "Setup Instructions",
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [250, 100],
+      "parameters": {
+        "content": "## Slack LinkedIn Auto-Connect Workflow\n\n### Setup Instructions:\n\n1. **Slack App Configuration:**\n   - Create a Slack app at api.slack.com\n   - Enable Event Subscriptions\n   - Add webhook URL: https://your-n8n-instance.com/webhook/slack-linkedin-connect\n   - Subscribe to `message.channels` event\n   - Install app to workspace\n\n2. **Required Credentials:**\n   - Slack OAuth token (with chat:write scope)\n   - OpenAI API key\n   - Google Sheets (optional, for logging)\n\n3. **Configuration Required:**\n   - Update Google Sheet ID in 'Log to Google Sheet' node\n   - Replace 'YOUR_GOOGLE_SHEET_ID' with actual ID\n   - Or disable the Google Sheets logging if not needed\n\n4. **Important Note:**\n   LinkedIn's API doesn't allow automated connection requests through their public API. This workflow:\n   - Detects LinkedIn profiles in messages\n   - Analyzes if the person is open to connecting\n   - Prepares the connection request details\n   - Notifies you to send the request manually\n\n5. **Customization:**\n   - Update the connection message template\n   - Adjust AI analysis parameters\n   - Add additional filtering logic",
+        "width": 400,
+        "height": 400,
+        "color": 4
+      },
+      "typeVersion": 1
+    }
+  ],
+  "connections": {
+    "Slack Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Verify Slack Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Slack Request": {
+      "main": [
+        [
+          {
+            "node": "Extract Message Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle URL Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Message Text": {
+      "main": [
+        [
+          {
+            "node": "Check for LinkedIn URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check for LinkedIn URL": {
+      "main": [
+        [
+          {
+            "node": "Extract LinkedIn Profile",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract LinkedIn Profile": {
+      "main": [
+        [
+          {
+            "node": "Analyze Connection Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Connection Intent": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Check If Open to Connect",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check If Open to Connect": {
+      "main": [
+        [
+          {
+            "node": "Prepare Connection Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Connection Request": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheet": {
+      "main": [
+        [
+          {
+            "node": "Notify Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Slack": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [],
+  "id": "slack-linkedin-auto-connect"
+}
